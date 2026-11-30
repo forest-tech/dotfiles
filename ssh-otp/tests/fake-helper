@@ -1,0 +1,7 @@
+#!/bin/sh
+# テスト用の偽ヘルパー。Keychain や Touch ID の代わりに固定値を返す。
+printf 'helper:%s\n' "$*" >>"${FAKE_LOG:?}"
+case $1 in
+  code) [ -n "${FAKE_HELPER_FAIL-}" ] && exit 4; echo 123456 ;;
+  check) exit 0 ;;
+esac

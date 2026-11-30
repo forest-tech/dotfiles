@@ -1,0 +1,146 @@
+#!/bin/sh
+# ssh-otp: 登録済みの SSH 接続先に、TOTP を自動入力して接続する。
+#
+#   ssh-otp <host> [ssh のオプション] [リモートコマンド]
+#   ssh-otp --add <account>      TOTP シークレットを Keychain に登録・更新
+#   ssh-otp --delete <account>   Keychain から削除
+#   ssh-otp --list               設定済みの接続先と登録状況を表示
+#
+# 接続そのものは通常の ssh が ~/.ssh/config に従って行う。ssh-otp は
+# SSH_ASKPASS を差し込むだけで、セッション開始後は素の ssh と同じになる。
+
+set -u
+umask 077
+
+PROG=ssh-otp
+CONFIG=${SSH_OTP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/ssh-otp/config}
+HELPER=${SSH_OTP_HELPER:-$HOME/.local/libexec/ssh-otp/ssh-otp-totp}
+DEFAULT_PROMPT='^(verification code|one[- ]time password[^:]*|otp|passcode|token code): ?$'
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+usage() {
+  cat <<'EOF'
+usage: ssh-otp <host> [ssh options] [command]
+       ssh-otp --add <account> | --delete <account> | --list | --help
+EOF
+}
+
+self=$(realpath "$0" 2>/dev/null) || die 1 "自分自身のパスを解決できません"
+ASKPASS=$(dirname "$(dirname "$self")")/libexec/ssh-otp-askpass
+
+need_helper() {
+  [ -x "$HELPER" ] || die 1 "ヘルパーがありません: $HELPER（install.sh を実行してください）"
+}
+
+# 設定ファイルを読み、PROMPT と HOSTS（"alias account hostglob" の行）を作る。
+load_config() {
+  [ -r "$CONFIG" ] || die 2 "設定ファイルがありません: $CONFIG"
+  PROMPT=$DEFAULT_PROMPT
+  HOSTS=
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    case $line in '' | '#'*) continue ;; esac
+    key=${line%%[[:space:]]*}
+    rest=$(printf '%s' "${line#"$key"}" | sed 's/^[[:space:]]*//')
+    case $key in
+      prompt) PROMPT=$rest ;;
+      host)
+        set -f
+        # shellcheck disable=SC2086
+        set -- $rest
+        set +f
+        [ $# -eq 3 ] || die 2 "設定の host 行は 'host <alias> <account> <hostname-glob>' の形式です: $line"
+        HOSTS="$HOSTS$1 $2 $3
+"
+        ;;
+      *) die 2 "設定の不明な行: $line" ;;
+    esac
+  done <"$CONFIG"
+}
+
+lookup_host() {
+  printf '%s' "$HOSTS" | awk -v h="$1" '$1 == h { print $2, $3; exit }'
+}
+
+case ${1-} in
+  '' | -h | --help)
+    usage
+    [ $# -gt 0 ]
+    exit $?
+    ;;
+  --add | --delete)
+    [ $# -eq 2 ] || die 2 "usage: ssh-otp $1 <account>"
+    need_helper
+    exec "$HELPER" "${1#--}" "$2"
+    ;;
+  --list)
+    load_config
+    need_helper
+    printf 'config: %s\nprompt: %s\n' "$CONFIG" "$PROMPT"
+    printf '%s' "$HOSTS" | while read -r alias account glob; do
+      if "$HELPER" check "$account"; then st=registered; else st='NOT registered'; fi
+      printf '  %-12s account=%-10s hostname=%-20s %s\n' "$alias" "$account" "$glob" "$st"
+    done
+    exit 0
+    ;;
+  -*) die 2 "最初の引数には接続先を指定してください（ssh のオプションは接続先の後ろに書けます）" ;;
+esac
+
+alias=$1
+shift
+
+command -v ssh >/dev/null 2>&1 || die 1 "ssh が見つかりません"
+[ -x "$ASKPASS" ] || die 1 "askpass がありません: $ASKPASS"
+need_helper
+load_config
+
+entry=$(lookup_host "$alias")
+[ -n "$entry" ] || die 2 "'$alias' は $CONFIG に登録されていません。通常の ssh を使ってください"
+account=${entry%% *}
+glob=${entry#* }
+
+# 実際の接続先を ssh 自身に解決させる（~/.ssh/config とコマンドラインの -o などを反映）。
+resolved=$(ssh -G "$alias" "$@" 2>/dev/null) || die 255 "ssh -G $alias に失敗しました（引数を確認してください）"
+field() { printf '%s\n' "$resolved" | awk -v k="$1" '$1 == k { print $2; exit }'; }
+hostname=$(field hostname)
+user=$(field user)
+hostkeyalias=$(field hostkeyalias)
+
+# shellcheck disable=SC2254
+case $hostname in
+  $glob) ;;
+  *) die 2 "'$alias' の接続先 '$hostname' が設定の '$glob' に一致しないため中止しました" ;;
+esac
+
+# ssh は keyboard-interactive のプロンプトに "(user@host) " を付ける（host は HostKeyAlias 優先）。
+prefix_host=$hostname
+[ -n "$hostkeyalias" ] && [ "$hostkeyalias" != none ] && prefix_host=$hostkeyalias
+
+state=$(mktemp -d "${TMPDIR:-/tmp}/ssh-otp.XXXXXX") || die 1 "一時ディレクトリを作れません"
+cleanup() { rm -rf "$state"; }
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+SSH_ASKPASS=$ASKPASS \
+  SSH_ASKPASS_REQUIRE=force \
+  SSH_OTP_STATE=$state \
+  SSH_OTP_ACCOUNT=$account \
+  SSH_OTP_LABEL=$alias \
+  SSH_OTP_EXPECT_PREFIX="($user@$prefix_host) " \
+  SSH_OTP_PROMPT=$PROMPT \
+  SSH_OTP_HELPER=$HELPER \
+  ssh "$alias" "$@"
+rc=$?
+
+if [ "$rc" -eq 255 ]; then
+  printf '%s: ssh が終了コード 255 で終了しました（接続または認証の失敗）。手動で接続するには: ssh %s\n' "$PROG" "$alias" >&2
+fi
+exit "$rc"

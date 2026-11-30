@@ -1,0 +1,13 @@
+# ssh-otp の設定（秘密情報は書かない）。~/.config/ssh-otp/config に置く。
+#
+# host <ssh の Host 名> <Keychain の account 名> <許可する HostName の glob>
+#   - 接続情報（HostName / User / 鍵）は ~/.ssh/config のものを使う。ここでは重複管理しない。
+#   - ssh -G で解決した HostName が glob に一致しない場合は接続しない。
+#   - 同じ TOTP を共有する接続先は account を揃える。
+host miyabi-g  miyabi  *.jcahpc.jp
+host miyabi-c  miyabi  *.jcahpc.jp
+
+# OTP プロンプトの正規表現（ERE、大文字小文字は区別しない）。
+# ssh が付ける "(user@host) " を除いた部分に対して照合する。一致しないプロンプトには OTP を送らない。
+# 初回接続時に手入力を求められたら、そのとき表示された文言に合わせて書き換える。
+prompt ^(verification code|one[- ]time password[^:]*|otp|passcode|token code): ?$

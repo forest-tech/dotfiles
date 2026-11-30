@@ -1,0 +1,85 @@
+#!/bin/sh
+# ssh-otp-askpass: ssh-otp が SSH_ASKPASS として ssh に渡すプログラム。
+#
+# ssh は認証中のプロンプトごとにこれを呼び、プロンプト文字列を $1 に渡す。
+# 標準出力に書いた 1 行が、そのプロンプトへの応答になる。
+#
+# OTP を自動で返すのは次の条件をすべて満たすときだけ:
+#   - プロンプトが "(<ユーザー>@<ホスト>) " で始まり、ssh-otp が ssh -G で確かめた接続先と一致する
+#     （ssh は keyboard-interactive のプロンプトにこの接頭辞を付ける。ProxyJump 先などは一致しない）
+#   - 残りの部分が設定の prompt 正規表現に一致する
+#   - この接続でまだ OTP を自動送信していない
+# それ以外（鍵のパスフレーズ、ホスト鍵の確認、2 回目の OTP など）は端末で手入力してもらう。
+
+umask 077
+prompt=${1-}
+tty=${SSH_OTP_TTY:-/dev/tty}
+
+# 端末で手入力してもらう。端末が無ければ何も返さずに失敗する。
+manual() {
+  { : <"$tty" >"$tty"; } 2>/dev/null || exit 1
+  if [ "${SSH_ASKPASS_PROMPT-}" = none ]; then
+    printf '%s\n' "$prompt" >"$tty"
+    exit 0
+  fi
+  printf '%s' "$prompt" >"$tty"
+  echo_off=1
+  case $prompt in
+    *'(yes/no'*) echo_off= ;;
+  esac
+  if [ "${SSH_ASKPASS_PROMPT-}" = confirm ]; then
+    printf ' [yes/no] ' >"$tty"
+    echo_off=
+  fi
+  if [ -n "$echo_off" ]; then
+    trap 'stty echo <"$tty" 2>/dev/null; printf "\n" >"$tty"; exit 130' INT TERM HUP
+    stty -echo <"$tty" 2>/dev/null
+  fi
+  IFS= read -r answer <"$tty"
+  status=$?
+  if [ -n "$echo_off" ]; then
+    stty echo <"$tty" 2>/dev/null
+    printf '\n' >"$tty"
+  fi
+  [ "$status" -eq 0 ] || exit 1
+  if [ "${SSH_ASKPASS_PROMPT-}" = confirm ]; then
+    case $answer in yes | y | YES | Yes) exit 0 ;; *) exit 1 ;; esac
+  fi
+  printf '%s\n' "$answer"
+  exit 0
+}
+
+note() {
+  { printf 'ssh-otp: %s\n' "$*" >"$tty"; } 2>/dev/null
+}
+
+# ssh-otp 経由でなければ何もしない（手入力のみ）。
+if [ -z "${SSH_OTP_STATE-}" ] || [ ! -d "$SSH_OTP_STATE" ] || [ -z "${SSH_OTP_ACCOUNT-}" ] ||
+  [ -z "${SSH_OTP_EXPECT_PREFIX-}" ] || [ -z "${SSH_OTP_PROMPT-}" ] || [ -n "${SSH_ASKPASS_PROMPT-}" ]; then
+  manual
+fi
+
+case $prompt in
+  "$SSH_OTP_EXPECT_PREFIX"*) body=${prompt#"$SSH_OTP_EXPECT_PREFIX"} ;;
+  *) manual ;;
+esac
+
+# 複数行のプロンプトは想定外として扱う。
+nl='
+'
+case $body in *"$nl"*) manual ;; esac
+if ! printf '%s\n' "$body" | grep -Eiq -e "$SSH_OTP_PROMPT"; then
+  manual
+fi
+
+sent=$SSH_OTP_STATE/otp-sent
+if [ -e "$sent" ]; then
+  note "この接続では OTP を自動入力済みです（拒否された可能性があります）。手入力してください"
+  manual
+fi
+: >"$sent"
+
+# OTP はヘルパーから ssh への pipe に直接流す（変数・ファイルに残さない）。
+"${SSH_OTP_HELPER:?}" code "$SSH_OTP_ACCOUNT" "${SSH_OTP_LABEL:-$SSH_OTP_ACCOUNT}" && exit 0
+note "OTP を自動生成できませんでした。手入力してください"
+manual

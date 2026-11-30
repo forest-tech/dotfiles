@@ -1,0 +1,25 @@
+#!/bin/sh
+# テスト用の偽 ssh。-G では解決結果を出し、それ以外では keyboard-interactive の
+# サーバー側を真似て $SSH_ASKPASS にプロンプトを渡し、返ってきた値を検査する。
+log=${FAKE_LOG:?}
+if [ "$1" = -G ]; then
+  printf 'hostname %s\nuser %s\nport 22\n' "${FAKE_HOSTNAME:-miyabi-g2.jcahpc.jp}" "${FAKE_USER:-u12345}"
+  [ -n "${FAKE_HOSTKEYALIAS-}" ] && printf 'hostkeyalias %s\n' "$FAKE_HOSTKEYALIAS"
+  exit 0
+fi
+printf 'argv:%s\n' "$*" >>"$log"
+printf 'state:%s\n' "${SSH_OTP_STATE-}" >>"$log"
+printf 'require:%s\n' "${SSH_ASKPASS_REQUIRE-}" >>"$log"
+[ -n "${FAKE_SELF_INT-}" ] && kill -INT $$
+host=${FAKE_PROMPT_HOST:-${FAKE_HOSTKEYALIAS:-${FAKE_HOSTNAME:-miyabi-g2.jcahpc.jp}}}
+n=0
+IFS='|'
+for p in ${FAKE_PROMPTS:-Verification code: }; do
+  n=$((n + 1))
+  ans=$("$SSH_ASKPASS" "(${FAKE_USER:-u12345}@$host) $p")
+  printf 'answer%d:%s\n' "$n" "$ans" >>"$log"
+  if [ "$ans" = "${FAKE_EXPECT:-123456}" ]; then
+    exit "${FAKE_RC:-0}"
+  fi
+done
+exit 255

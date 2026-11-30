@@ -91,3 +91,8 @@ tmux では `Prefix + r` で設定を再読み込みし、初回は `Prefix + I`
 - `ssh.tmux.conf`（Prefix `Ctrl+O`、ステータスバー下）は変更していません。TPM を使っていないため tmux-fzf と `Prefix + F/f/g/t` は使えません。
 - Zsh のコマンドは、SSH 先でも同じ `.zshrc` と `fzf` があれば動作します。tmux 3.2 未満では popup を使えないため、`FZF_TMUX_OPTS` を消すか tmux を更新してください。
 - `ls -G` を使うプレビューは macOS 向けです。
+
+## ssh-otp
+
+Miyabi など TOTP 認証の SSH 接続先に、Touch ID で承認して OTP を自動入力する `ssh-otp` コマンド。
+セットアップは [ssh-otp/README.md](ssh-otp/README.md) を参照（`link.sh` とは別に `ssh-otp/install.sh` で入れる）。
