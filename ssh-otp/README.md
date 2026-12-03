@@ -47,6 +47,7 @@ ssh-otp/
 ├── bin/ssh-otp                ラッパー（~/.local/bin/ssh-otp からリンク）
 ├── libexec/ssh-otp-askpass    SSH_ASKPASS として ssh から呼ばれる
 ├── src/ssh-otp-totp.swift     Keychain と Touch ID と TOTP 計算を担うヘルパー
+├── zsh/_ssh-otp               zsh の補完
 ├── config.example             設定の雛形（秘密情報なし）
 └── tests/                     偽の ssh とヘルパーを使ったテスト
 ```
@@ -57,6 +58,7 @@ ssh-otp/
 |---|---|
 | `~/.local/bin/ssh-otp` | `bin/ssh-otp` へのシンボリックリンク |
 | `~/.local/libexec/ssh-otp/ssh-otp-totp` | ビルドしたヘルパー（リポジトリには入れない） |
+| `~/.local/share/zsh/site-functions/_ssh-otp` | `zsh/_ssh-otp` へのシンボリックリンク（`.zshrc` で fpath に追加済み） |
 | `~/.config/ssh-otp/config` | 設定（接続先と Keychain の account 名だけ） |
 | login キーチェーン | service `ssh-otp`、account `<account>` の汎用パスワード項目 |
 
@@ -122,6 +124,9 @@ ssh-otp miyabi-g -fN      # 認証してバックグラウンドにマスター�
 scp file miyabi-g:~/      # 以降は OTP なしで接続できる
 ssh -O exit miyabi-g      # 使い終わったら閉じる
 ```
+
+Tab 補完: `ssh-otp <Tab>` で設定済みの接続先、`ssh-otp --<Tab>` でオプション、`ssh-otp --add <Tab>` で account 名、
+`ssh-otp miyabi-g -<Tab>` で ssh のオプションが補完されます。リモートコマンドの位置は補完しません。
 
 zsh の alias に入れる場合（任意）:
 

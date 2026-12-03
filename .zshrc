@@ -21,6 +21,7 @@ setopt HIST_IGNORE_DUPS
 # Completion
 # -----------------------------------------------------------------------------
 fpath=(
+  $HOME/.local/share/zsh/site-functions  # 自作コマンドの補完（ssh-otp/install.sh などが置く）
   /opt/homebrew/share/zsh-completions
   /opt/homebrew/share/zsh/site-functions
   $fpath
@@ -30,6 +31,8 @@ typeset -U fpath
 autoload -Uz compinit
 compinit
 zstyle ':completion:*' menu select
+# シェル起動後に PATH へ追加したコマンドも、rehash なしで補完候補に出す。
+zstyle ':completion:*' rehash true
 
 # uv completion
 # _uv in the surviving shell was defined directly from ~/.zshrc.

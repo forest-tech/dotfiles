@@ -10,6 +10,8 @@ LIBEXEC_DIR=$HOME/.local/libexec/ssh-otp
 HELPER=$LIBEXEC_DIR/ssh-otp-totp
 CONF_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/ssh-otp
 LINK=$BIN_DIR/ssh-otp
+COMP_DIR=$HOME/.local/share/zsh/site-functions
+COMP_LINK=$COMP_DIR/_ssh-otp
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -49,6 +51,16 @@ install() {
     say "link: $LINK -> $DIR/bin/ssh-otp"
   fi
 
+  if [ -L "$COMP_LINK" ] && [ "$(readlink "$COMP_LINK")" = "$DIR/zsh/_ssh-otp" ]; then
+    say "skip: $COMP_LINK"
+  elif [ -e "$COMP_LINK" ] || [ -L "$COMP_LINK" ]; then
+    say "warn: $COMP_LINK が既にあるため、zsh の補完はリンクしませんでした"
+  else
+    mkdir -p "$COMP_DIR"
+    ln -s "$DIR/zsh/_ssh-otp" "$COMP_LINK"
+    say "link: $COMP_LINK -> $DIR/zsh/_ssh-otp"
+  fi
+
   if [ -e "$CONF_DIR/config" ]; then
     say "skip: $CONF_DIR/config は既にあります"
   else
@@ -59,12 +71,20 @@ install() {
 
   say ""
   say "次に TOTP シークレットを登録してください: ssh-otp --add <account>"
+  case " $(zsh -ic 'print -- $fpath' 2>/dev/null) " in
+    *" $COMP_DIR "*) ;;
+    *) say "zsh の補完を使うには、compinit より前で fpath に $COMP_DIR を追加してください" ;;
+  esac
 }
 
 uninstall() {
   if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$DIR/bin/ssh-otp" ]; then
     rm -f "$LINK"
     say "remove: $LINK"
+  fi
+  if [ -L "$COMP_LINK" ] && [ "$(readlink "$COMP_LINK")" = "$DIR/zsh/_ssh-otp" ]; then
+    rm -f "$COMP_LINK"
+    say "remove: $COMP_LINK"
   fi
   if [ -d "$LIBEXEC_DIR" ]; then
     rm -rf "$LIBEXEC_DIR"

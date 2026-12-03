@@ -1,0 +1,54 @@
+#compdef ssh-otp
+# ssh-otp の補完。
+#   1 つ目の引数: ~/.config/ssh-otp/config に登録した接続先と、--add などのオプション
+#   --add / --delete の後: 設定に書いた Keychain の account 名
+#   接続先の後: ssh の補完に任せる
+
+local config=${SSH_OTP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/ssh-otp/config}
+local -a hosts accounts fields
+local line
+
+if [[ -r $config ]]; then
+  for line in ${(f)"$(<$config)"}; do
+    fields=(${=line})
+    [[ $fields[1] == host && ${#fields} -ge 4 ]] || continue
+    hosts+=($fields[2])
+    accounts+=($fields[3])
+  done
+fi
+accounts=(${(u)accounts})
+
+if (( CURRENT == 2 )); then
+  local -a opts=(
+    '--add:TOTP シークレットを Keychain に登録・更新'
+    '--delete:Keychain から削除'
+    '--list:設定済みの接続先と登録状況を表示'
+    '--help:使い方を表示'
+  )
+  if [[ $PREFIX == -* ]]; then
+    _describe -t options 'option' opts
+  else
+    _describe -t hosts 'ssh-otp host' hosts
+  fi
+  return
+fi
+
+case $words[2] in
+  --add | --delete)
+    (( CURRENT == 3 )) && _describe -t accounts 'Keychain account' accounts
+    return
+    ;;
+  -*) return 1 ;;
+esac
+
+# ssh のオプション（とその引数）の位置では、接続先を外して "ssh <options...>" として ssh の補完に渡す。
+# リモートコマンドの位置は補完しない。ssh の補完に渡すと数十秒止まることがあり、
+# 出てくる候補もローカルのものなので役に立たない。
+if [[ $PREFIX == -* || $words[CURRENT-1] == -* ]]; then
+  service=ssh
+  words=(ssh "${(@)words[3,-1]}")
+  (( CURRENT-- ))
+  _ssh
+else
+  _message 'remote command'
+fi
