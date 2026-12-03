@@ -752,6 +752,32 @@ index b63916c..c0008e7 100644
              elif kind == "session":
                  attr = session_attr | (match_attr if is_match else 0)
              elif kind == "window":
+diff --git a/scripts/ui/sidebar_ui_lib/status.py b/scripts/ui/sidebar_ui_lib/status.py
+index b4f25e7..6077567 100644
+--- a/scripts/ui/sidebar_ui_lib/status.py
++++ b/scripts/ui/sidebar_ui_lib/status.py
+@@ -302,6 +302,10 @@ def agent_terminal_status(pane_id: str, app: str, title: str) -> str:
+         task_footer = re.split(r"^\s*─{3,}[^\n]*$", capture, flags=re.MULTILINE)[-1]
+         if re.match(r"\s*⏵⏵.*?·\s*↓\s+to\s+manage(?:\s|$)", task_footer, re.DOTALL):
+             return "subagent-running"
++        # Claude keeps a ✳ title while it runs tools, so the title cannot tell
++        # busy from idle; the footer offers "esc to interrupt" only while busy.
++        if re.search(r"(?:^|·)\s*esc to interrupt\s*(?:·|$)", task_footer, re.IGNORECASE | re.MULTILINE):
++            return "running"
+         return ""
+     if re.match(r"\s*Agent command center\s+Group:", capture):
+         return "command-center"
+@@ -318,7 +322,9 @@ def effective_pane_status(pane_id: str, command: str, title: str, state: dict |
+     status = str((state or {}).get("status", "")).strip().lower()
+     terminal_status = agent_terminal_status(pane_id, live_app, title)
+     if terminal_status:
+-        if terminal_status == "subagent-running" and status in ("needs-input", "error"):
++        if terminal_status in ("running", "subagent-running") and status in ("needs-input", "error"):
++            return status
++        if terminal_status == "running" and status == "subagent-running":
+             return status
+         return terminal_status
+     if live_app == "codex":
 diff --git a/scripts/ui/sidebar_ui_lib/tree.py b/scripts/ui/sidebar_ui_lib/tree.py
 index 50d75cd..5d2c598 100644
 --- a/scripts/ui/sidebar_ui_lib/tree.py
@@ -884,6 +910,75 @@ index 50d75cd..5d2c598 100644
      return pane_rows[0]["pane_id"]
  
  
+diff --git a/tests/ui/claude_footer_status_test.sh b/tests/ui/claude_footer_status_test.sh
+new file mode 100644
+index 0000000..64bcc7d
+--- /dev/null
++++ b/tests/ui/claude_footer_status_test.sh
+@@ -0,0 +1,63 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++. "$(dirname "$0")/testlib.sh"
++
++python3 - <<'PY'
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path("scripts/ui").resolve()))
++from sidebar_ui_lib import status
++
++RULE = "─" * 40
++BUSY = f"""⏺ Running tests
++  ⎿  $ bash tests/run.sh
++
++✽ Zesting… (23s · ↓ 1.8k tokens · thought for 2s)
++{RULE}
++❯
++{RULE}
++  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent
++"""
++IDLE = f"""⏺ Done.
++
++{RULE}
++❯
++{RULE}
++  ⏵⏵ auto mode on (shift+tab to cycle)
++"""
++# The words in the transcript must not count: only the footer does.
++IDLE_MENTIONING = IDLE.replace("⏺ Done.", "⏺ Press esc to interrupt a turn.")
++SUBAGENTS = f"""{RULE}
++❯
++{RULE}
++  ⏵⏵ 2 agents running · ↓ to manage
++"""
++
++screen = {"text": ""}
++status.run_tmux = lambda *args: screen["text"]
++
++
++def resolve(text: str, state: dict, title: str = "✳ Fix the tests") -> str:
++    screen["text"] = text
++    return status.effective_pane_status("%1", "2.1.323", title, state)
++
++
++# Claude keeps a ✳ title while it runs tools: the footer decides.
++assert resolve(BUSY, {"app": "claude", "status": "running"}) == "running"
++assert resolve(BUSY, {}) == "running"
++# Idle footer with a leftover running state (interrupted turn): no status.
++assert resolve(IDLE, {"app": "claude", "status": "running"}) == ""
++assert resolve(IDLE_MENTIONING, {"app": "claude", "status": "running"}) == ""
++# Terminal statuses from the hooks still show once idle.
++assert resolve(IDLE, {"app": "claude", "status": "done"}) == "done"
++# A prompt or error from the hooks wins over the busy footer.
++assert resolve(BUSY, {"app": "claude", "status": "needs-input"}) == "needs-input"
++assert resolve(BUSY, {"app": "claude", "status": "error"}) == "error"
++# Delegated work keeps the more specific status.
++assert resolve(BUSY, {"app": "claude", "status": "subagent-running"}) == "subagent-running"
++assert resolve(SUBAGENTS, {"app": "claude", "status": "running"}) == "subagent-running"
++PY
 diff --git a/tests/ui/modern_theme_test.sh b/tests/ui/modern_theme_test.sh
 new file mode 100644
 index 0000000..0b6e2bf
