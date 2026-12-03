@@ -19,6 +19,7 @@ import Security
 let service = "ssh-otp"
 let digits = 6
 let period: UInt64 = 30
+let authTimeout = 60
 
 enum Exit: Int32 {
     case ok = 0, failure = 1, usage = 2, notFound = 3, authDenied = 4, keychainDenied = 5
@@ -122,6 +123,9 @@ func authenticate(reason: String) {
     guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
         fail("本人確認を利用できません: \(error?.localizedDescription ?? "unknown")", .authDenied)
     }
+    // ダイアログが別の画面やウィンドウの後ろに出ると、端末からは固まったように見える。
+    // 何を待っているかを端末に出し、一定時間で打ち切って手入力に回す。
+    FileHandle.standardError.write("ssh-otp: Touch ID（またはパスワード）で承認してください。ダイアログが見当たらない場合は他の画面を確認してください（\(authTimeout) 秒で手入力に切り替えます）\n".data(using: .utf8)!)
     let sem = DispatchSemaphore(value: 0)
     var ok = false
     var evalError: Error?
@@ -130,7 +134,10 @@ func authenticate(reason: String) {
         evalError = err
         sem.signal()
     }
-    sem.wait()
+    if sem.wait(timeout: .now() + .seconds(authTimeout)) == .timedOut {
+        ctx.invalidate()
+        fail("本人確認が \(authTimeout) 秒以内に完了しなかったため中止しました", .authDenied)
+    }
     if !ok { fail("本人確認がキャンセルまたは拒否されました: \(evalError?.localizedDescription ?? "")", .authDenied) }
 }
 
