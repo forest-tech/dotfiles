@@ -21,8 +21,11 @@ the plugin, and skips it when it is already applied.
 
 ## Statuses
 
-The patch only shows what the plugin already detects (agent hooks and pane
-titles), for Codex and Claude Code. Idle or unknown panes have no status line.
+The patch only shows what the plugin detects, for Codex and Claude Code: agent
+hooks, pane titles and the agent's screen. Idle or unknown panes have no status
+line. Claude keeps its ✳ title while it runs tools, so the patch also takes
+"esc to interrupt" in Claude's footer as running (the plugin itself drops a
+running state under a ✳ title as stale).
 
 | Status | Shown as | Color role |
 |---|---|---|
@@ -78,7 +81,7 @@ Edit the plugin in `~/.tmux/plugins/tmux-pane-tree`, then write the patch again
 
 ```sh
 d=~/.tmux/plugins/tmux-pane-tree
-git -C "$d" add -N scripts/ui/sidebar_ui_lib/modern.py tests/ui/modern_theme_test.sh
+git -C "$d" add -N scripts/ui/sidebar_ui_lib/modern.py tests/ui/modern_theme_test.sh tests/ui/claude_footer_status_test.sh
 { printf 'tmux-pane-tree local patch: modern theme, status colors (see README.md).\nBase: https://github.com/sandudorogan/tmux-pane-tree commit %s\n\n' "$(git -C "$d" rev-parse --short HEAD)"
   git -C "$d" diff; } > tmux-pane-tree.patch
 git -C "$d" reset -q
