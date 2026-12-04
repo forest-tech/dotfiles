@@ -21,6 +21,10 @@ the plugin, and skips it when it is already applied.
 - **sidebar out of synchronize-panes**: the sidebar pane sets
   `synchronize-panes off` for itself, so with `prefix + a` on, the keys you type
   (arrow keys for shell history, `j`, `k`) no longer move the sidebar too.
+- **faster redraw after a focus change**: the focus hook signals the sidebar,
+  which otherwise waited for its 2-second refresh, and a refresh reads the
+  plugin's options with one `show-options -g` instead of one call each. A pane
+  switch shows in the sidebar in about 0.3 s instead of 1.4–2 s.
 
 `@tmux_pane_tree_theme classic` (or unset) brings back the plugin's tree view.
 
@@ -92,7 +96,8 @@ Edit the plugin in `~/.tmux/plugins/tmux-pane-tree`, then write the patch again
 ```sh
 d=~/.tmux/plugins/tmux-pane-tree
 git -C "$d" add -N scripts/ui/sidebar_ui_lib/modern.py tests/ui/modern_theme_test.sh \
-  tests/ui/claude_footer_status_test.sh tests/hooks/keep_unseen_status_test.sh
+  tests/ui/claude_footer_status_test.sh tests/hooks/keep_unseen_status_test.sh \
+  tests/ui/option_snapshot_test.sh
 { printf 'tmux-pane-tree local patch: modern theme, status colors (see README.md).\nBase: https://github.com/sandudorogan/tmux-pane-tree commit %s\n\n' "$(git -C "$d" rev-parse --short HEAD)"
   git -C "$d" diff; } > tmux-pane-tree.patch
 git -C "$d" reset -q

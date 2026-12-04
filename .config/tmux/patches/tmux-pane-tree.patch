@@ -66,6 +66,32 @@ index 4f01e57..11b4be2 100755
  tmux select-pane -t "$sidebar_pane" -T "$(sidebar_pane_title)"
  if [ "$focus_sidebar" = "1" ]; then
    tmux select-pane -t "$sidebar_pane"
+diff --git a/scripts/features/sidebar/on-pane-focus.sh b/scripts/features/sidebar/on-pane-focus.sh
+index 70f73f3..7eb3ca0 100755
+--- a/scripts/features/sidebar/on-pane-focus.sh
++++ b/scripts/features/sidebar/on-pane-focus.sh
+@@ -11,8 +11,12 @@ window_id="${2:-}"
+ enabled="$(tmux show-options -gv @tmux_sidebar_enabled 2>/dev/null || printf '0\n')"
+ 
+ if [ -n "$pane_id" ]; then
+-  pane_title="$(tmux display-message -p -t "$pane_id" '#{pane_title}' 2>/dev/null || true)"
+-  pane_command="$(tmux display-message -p -t "$pane_id" '#{pane_current_command}' 2>/dev/null || true)"
++  # One tmux call for both: the title can hold anything but a newline.
++  pane_details="$(tmux display-message -p -t "$pane_id" '#{pane_current_command}
++#{pane_title}' 2>/dev/null || true)"
++  pane_command="${pane_details%%$'\n'*}"
++  pane_title="${pane_details#*$'\n'}"
++  [ "$pane_title" != "$pane_details" ] || pane_title=""
+   if ! pane_is_known_sidebar "$pane_id" "$pane_title" "$pane_command"; then
+     tmux set-option -g @tmux_sidebar_main_pane "$pane_id"
+   fi
+@@ -39,4 +43,6 @@ if [ -n "$pane_id" ]; then
+ fi
+ 
+ [ "$enabled" = "1" ] || exit 0
++# The sidebar redraws on its own only every 2 s: tell it the focus moved.
++signal_sidebar_refresh
+ exec bash "$SCRIPT_DIR/ensure-sidebar-pane.sh" "$pane_id" "$window_id"
 diff --git a/scripts/features/sidebar/reload-sidebar-panes.sh b/scripts/features/sidebar/reload-sidebar-panes.sh
 index 7015898..17a20a9 100755
 --- a/scripts/features/sidebar/reload-sidebar-panes.sh
@@ -114,10 +140,18 @@ index fffa11a..a3cfdcf 100755
    existing_subagent_count="$(json_get_number "$state_file" "subagent_count")"
    if [ -n "$existing_subagent_count" ]; then
 diff --git a/scripts/ui/sidebar-ui.py b/scripts/ui/sidebar-ui.py
-index 9394b8c..21d3460 100644
+index 9394b8c..6a6732a 100644
 --- a/scripts/ui/sidebar-ui.py
 +++ b/scripts/ui/sidebar-ui.py
-@@ -42,6 +42,7 @@ from sidebar_ui_lib.core import (
+@@ -16,6 +16,7 @@ if str(SCRIPT_DIR) not in sys.path:
+     sys.path.insert(0, str(SCRIPT_DIR))
+ 
+ from sidebar_ui_lib.core import (
++    option_snapshot,
+     DEFAULT_SCROLLOFF,
+     DEFAULT_SHORTCUTS,
+     ESC_DELAY_MS,
+@@ -42,6 +43,7 @@ from sidebar_ui_lib.core import (
      tmux_option_value,
      toggle_hide_panes,
  )
@@ -125,7 +159,7 @@ index 9394b8c..21d3460 100644
  from sidebar_ui_lib.render import (
      _run_context_menu, _write_row_map, help_lines, init_sidebar_colors, render_help, render_screen,
  )
-@@ -176,6 +177,34 @@ def load_view_state(selected_pane_id: str) -> tuple[list[dict], list[dict], dict
+@@ -176,6 +178,34 @@ def load_view_state(selected_pane_id: str) -> tuple[list[dict], list[dict], dict
      return rows, pane_rows, shortcuts, reconcile_selected_pane(selected_pane_id, pane_rows)
  
  
@@ -160,7 +194,31 @@ index 9394b8c..21d3460 100644
  def selected_pane_row(pane_rows: list[dict], selected_pane_id: str) -> dict | None:
      return next((row for row in pane_rows if row["pane_id"] == selected_pane_id), pane_rows[0] if pane_rows else None)
  
-@@ -453,7 +482,19 @@ def run_interactive(stdscr) -> None:
+@@ -333,16 +363,18 @@ def run_interactive(stdscr) -> None:
+         if next_refresh_at == 0.0 or signal_refresh_due or now >= next_refresh_at:
+             pending_signal_refresh_at = 0.0
+             prev_pane = selected_pane_id
+-            rows, pane_rows, shortcuts, selected_pane_id = load_view_state(selected_pane_id)
+-            has_focus = sidebar_has_focus()
+-            sidebar_actions = _consume_sidebar_actions()
+-            scrolloff = configured_scrolloff()
++            with option_snapshot():
++                rows, pane_rows, shortcuts, selected_pane_id = load_view_state(selected_pane_id)
++                has_focus = sidebar_has_focus()
++                sidebar_actions = _consume_sidebar_actions()
++                scrolloff = configured_scrolloff()
++                main_pane_option = tmux_option("@tmux_sidebar_main_pane")
+             next_refresh_at = now + REFRESH_INTERVAL_SECONDS
+             if not has_focus:
+                 jump_list = []
+                 jump_index = -1
+             else:
+-                main_pane_id = tmux_option("@tmux_sidebar_main_pane") or selected_pane_id
++                main_pane_id = main_pane_option or selected_pane_id
+                 jump_list, jump_index = seed_jump_list(
+                     jump_list, jump_index, main_pane_id, selected_pane_id
+                 )
+@@ -453,7 +485,19 @@ def run_interactive(stdscr) -> None:
                  continue
              if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
                  row_idx = my + scroll_offset
@@ -181,7 +239,7 @@ index 9394b8c..21d3460 100644
                      clicked = rows[row_idx]
                      if clicked["kind"] == "pane":
                          selected_pane_id = clicked["pane_id"]
-@@ -547,6 +588,19 @@ def run_interactive(stdscr) -> None:
+@@ -547,6 +591,19 @@ def run_interactive(stdscr) -> None:
                  needs_render = True
                  continue
  
@@ -201,7 +259,7 @@ index 9394b8c..21d3460 100644
          pending_key, selected_pane_id, action, selection_changed = process_keypress(
              key,
              selected_pane_id,
-@@ -566,16 +620,16 @@ def run_interactive(stdscr) -> None:
+@@ -566,16 +623,16 @@ def run_interactive(stdscr) -> None:
  
          target = selected_pane_row(pane_rows, selected_pane_id)
          if action == "add_window" and target is not None:
@@ -222,7 +280,7 @@ index 9394b8c..21d3460 100644
              next_refresh_at = 0.0
          elif action == "close_pane" and target is not None:
              cur_idx = next((i for i, row in enumerate(pane_rows) if row["pane_id"] == target["pane_id"]), 0)
-@@ -624,10 +678,7 @@ def run_interactive(stdscr) -> None:
+@@ -624,10 +681,7 @@ def run_interactive(stdscr) -> None:
                  scroll_offset = ensure_visible(selected_index, scroll_offset, visible_lines, scrolloff)
                  needs_render = True
          elif action == "select_pane" and target is not None:
@@ -234,6 +292,102 @@ index 9394b8c..21d3460 100644
              next_refresh_at = 0.0
          elif action == "context_menu":
              selected_index = find_selected_row_index(rows, selected_pane_id)
+diff --git a/scripts/ui/sidebar_ui_lib/core.py b/scripts/ui/sidebar_ui_lib/core.py
+index dd01dfa..8d2b96d 100644
+--- a/scripts/ui/sidebar_ui_lib/core.py
++++ b/scripts/ui/sidebar_ui_lib/core.py
+@@ -5,7 +5,9 @@ import os
+ import re
+ import shlex
+ import subprocess
++from contextlib import contextmanager
+ from pathlib import Path
++from typing import Iterator
+ 
+ 
+ def state_dir() -> Path:
+@@ -66,8 +68,62 @@ def option_aliases(suffix: str) -> tuple[str, ...]:
+     return (f"@tmux_pane_tree_{suffix}", f"@tmux_sidebar_{suffix}")
+ 
+ 
++# One refresh reads about ten options; each show-options is a tmux round trip
++# (about 7 ms). option_snapshot() reads them all with one call for its block.
++_UNPARSED = object()
++_option_cache: dict[str, object] | None = None
++
++
++def _parse_global_options(output: str) -> dict[str, object]:
++    options: dict[str, object] = {}
++    for line in output.splitlines():
++        name, _sep, raw = line.partition(" ")
++        if not name.startswith("@"):
++            continue
++        if raw == "''":
++            options[name] = ""
++        elif "\\" in raw or raw.startswith("'"):
++            # Escaped values (\t, \", \~ ...): read these one at a time.
++            options[name] = _UNPARSED
++        elif len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
++            options[name] = raw[1:-1]
++        else:
++            options[name] = raw
++    return options
++
++
++@contextmanager
++def option_snapshot() -> Iterator[None]:
++    global _option_cache
++    try:
++        _option_cache = _parse_global_options(run_tmux("show-options", "-g"))
++    except (subprocess.CalledProcessError, OSError):
++        _option_cache = None
++    try:
++        yield
++    finally:
++        _option_cache = None
++
++
++def _cached_option(name: str) -> tuple[str, bool] | None:
++    """(value, present) from the snapshot, or None to ask tmux."""
++    if _option_cache is None:
++        return None
++    value = _option_cache.get(name)
++    if value is _UNPARSED:
++        return None
++    if value is None:
++        return "", False
++    return str(value).strip(), True
++
++
+ def tmux_option_value_with_presence(suffix: str) -> tuple[str, bool]:
+     for name in option_aliases(suffix):
++        cached = _cached_option(name)
++        if cached is not None:
++            if cached[1]:
++                return cached
++            continue
+         try:
+             return run_tmux("show-options", "-gv", name).strip(), True
+         except subprocess.CalledProcessError:
+@@ -81,6 +137,8 @@ def tmux_option_value(suffix: str) -> str:
+ 
+ 
+ def set_tmux_option_value(suffix: str, value: str) -> None:
++    if _option_cache is not None:
++        _option_cache[f"@tmux_pane_tree_{suffix}"] = _UNPARSED
+     subprocess.run(
+         ["tmux", "set-option", "-g", f"@tmux_pane_tree_{suffix}", value],
+         check=False,
+@@ -88,6 +146,9 @@ def set_tmux_option_value(suffix: str, value: str) -> None:
+ 
+ 
+ def tmux_option(option_name: str) -> str:
++    cached = _cached_option(option_name)
++    if cached is not None:
++        return cached[0]
+     try:
+         return run_tmux("show-options", "-gv", option_name).strip()
+     except subprocess.CalledProcessError:
 diff --git a/scripts/ui/sidebar_ui_lib/modern.py b/scripts/ui/sidebar_ui_lib/modern.py
 new file mode 100644
 index 0000000..ac2cabc
@@ -1374,3 +1528,89 @@ index 0000000..0b6e2bf
 +    assert mapped[status_index]["pane_id"] == "%2"
 +    assert mapped[status_index]["kind"] == "pane"
 +PY
+diff --git a/tests/ui/option_snapshot_test.sh b/tests/ui/option_snapshot_test.sh
+new file mode 100644
+index 0000000..455227c
+--- /dev/null
++++ b/tests/ui/option_snapshot_test.sh
+@@ -0,0 +1,60 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++. "$(dirname "$0")/testlib.sh"
++
++python3 - <<'PY'
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path("scripts/ui").resolve()))
++from sidebar_ui_lib import core
++
++SHOW_G = """@tmux_pane_tree_theme modern
++@tmux_pane_tree_color_pane "#8787af"
++@tmux_pane_tree_collapsed_sessions ''
++@tmux_sidebar_main_pane %4
++@tmux_pane_tree_filter "a \\"b\\""
++@tmux_pane_tree_tab a\\tb
++status-left x
++"""
++calls: list[tuple[str, ...]] = []
++
++
++def fake_tmux(*args: str) -> str:
++    calls.append(args)
++    if args == ("show-options", "-g"):
++        return SHOW_G
++    if args == ("show-options", "-gv", "@tmux_pane_tree_filter"):
++        return 'a "b"\n'
++    if args == ("show-options", "-gv", "@tmux_pane_tree_tab"):
++        return "a\tb\n"
++    raise core.subprocess.CalledProcessError(1, args)
++
++
++core.run_tmux = fake_tmux
++
++with core.option_snapshot():
++    calls.clear()
++    # Plain, quoted and empty values come from the one show-options call.
++    assert core.tmux_option_value("theme") == "modern"
++    assert core.tmux_option_value("color_pane") == "#8787af"
++    assert core.tmux_option_value_with_presence("collapsed_sessions") == ("", True)
++    assert core.tmux_option("@tmux_sidebar_main_pane") == "%4"
++    # The @tmux_sidebar_ alias still counts; a missing option is absent.
++    assert core.tmux_option_value_with_presence("main_pane") == ("%4", True)
++    assert core.tmux_option_value_with_presence("width") == ("", False)
++    assert core.tmux_option("@missing") == ""
++    assert calls == [], calls
++    # Escaped values are read one at a time, so tmux's escaping never leaks.
++    assert core.tmux_option_value("filter") == 'a "b"'
++    assert core.tmux_option_value("tab") == "a\tb"
++    assert len(calls) == 2, calls
++
++# Outside a snapshot every read asks tmux.
++calls.clear()
++assert core.tmux_option_value("theme") == ""
++assert calls == [("show-options", "-gv", "@tmux_pane_tree_theme"), ("show-options", "-gv", "@tmux_sidebar_theme")]
++PY
+diff --git a/tests/ui/sidebar_ui_help_test.sh b/tests/ui/sidebar_ui_help_test.sh
+index eed2944..4ed2aa8 100644
+--- a/tests/ui/sidebar_ui_help_test.sh
++++ b/tests/ui/sidebar_ui_help_test.sh
+@@ -4,6 +4,7 @@ set -euo pipefail
+ . "$(dirname "$0")/testlib.sh"
+ 
+ python3 - <<'PY'
++import contextlib
+ import importlib.util
+ from pathlib import Path
+ from unittest.mock import Mock, patch
+@@ -60,6 +61,7 @@ ui.configured_scrolloff = lambda: 0
+ ui._consume_sidebar_actions = lambda: []
+ ui._action_file_path = lambda: Mock(exists=lambda: True)
+ ui.load_view_state = lambda selected: (rows, rows, shortcuts, selected)
++ui.option_snapshot = contextlib.nullcontext
+ ui.subprocess.run = Mock(side_effect=AssertionError("help triggered a tmux command"))
+ ui.toggle_hide_panes = Mock(side_effect=AssertionError("help toggled panes"))
+ ui._run_context_menu = Mock(side_effect=AssertionError("help opened context menu"))
