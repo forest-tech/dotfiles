@@ -1,6 +1,118 @@
 tmux-pane-tree local patch: modern theme, status colors (see README.md).
 Base: https://github.com/sandudorogan/tmux-pane-tree commit ae50f23
 
+diff --git a/scripts/core/lib.sh b/scripts/core/lib.sh
+index 73fffdc..2dcea36 100755
+--- a/scripts/core/lib.sh
++++ b/scripts/core/lib.sh
+@@ -311,7 +311,8 @@ clear_terminal_pane_state() {
+   local status state_dir tmp_file
+   status="$(json_get_string "$state_file" "status")"
+   case "$status" in
+-    needs-input)
++    # Focusing the pane means its prompt or finished turn has been seen.
++    needs-input|done)
+       state_dir="$(dirname "$state_file")"
+       tmp_file="$(mktemp "$state_dir/.pane-state.XXXXXX")"
+       if sed 's/"status":"[^"]*"/"status":"idle"/' "$state_file" > "$tmp_file" \
+diff --git a/scripts/features/hooks/hook-claude.sh b/scripts/features/hooks/hook-claude.sh
+index e9f4e5c..b50467e 100755
+--- a/scripts/features/hooks/hook-claude.sh
++++ b/scripts/features/hooks/hook-claude.sh
+@@ -22,6 +22,11 @@ update_args=(
+   --status "$hook_status" \
+   --message "$hook_message"
+ )
++# An idle prompt arrives after the agent has waited a while; it must not erase
++# a done or needs-input nobody has looked at yet (focusing the pane clears it).
++if [ "$hook_status" = idle ] && printf '%s' "$hook_payload" | grep -Eq '"notification_type"[[:space:]]*:[[:space:]]*"idle_prompt"'; then
++  update_args+=(--keep-unseen)
++fi
+ if [ -n "$hook_subagent_event" ]; then
+   update_args+=(--subagent-event "$hook_subagent_event")
+ fi
+diff --git a/scripts/features/hooks/hook-codex.sh b/scripts/features/hooks/hook-codex.sh
+index a2e8864..943097c 100755
+--- a/scripts/features/hooks/hook-codex.sh
++++ b/scripts/features/hooks/hook-codex.sh
+@@ -22,8 +22,16 @@ metadata_json="$(hook_metadata_json codex "$hook_event")"
+ suppression="$(HOOK_METADATA_JSON="$metadata_json" bash "$SCRIPTS_DIR/features/hooks/filter-agent-event.sh")"
+ [ "$suppression" = suppress ] && exit 0
+ 
+-exec "$update_helper" \
++update_args=(
+   --pane "$pane_id" \
+   --app codex \
+   --status "$hook_status" \
+   --message "$hook_message"
++)
++# An idle prompt arrives after the agent has waited a while; it must not erase
++# a done or needs-input nobody has looked at yet (focusing the pane clears it).
++if [ "$hook_status" = idle ] && printf '%s' "$hook_payload" | grep -Eq '"notification_type"[[:space:]]*:[[:space:]]*"idle_prompt"'; then
++  update_args+=(--keep-unseen)
++fi
++
++exec "$update_helper" "${update_args[@]}"
+diff --git a/scripts/features/sidebar/ensure-sidebar-pane.sh b/scripts/features/sidebar/ensure-sidebar-pane.sh
+index 4f01e57..11b4be2 100755
+--- a/scripts/features/sidebar/ensure-sidebar-pane.sh
++++ b/scripts/features/sidebar/ensure-sidebar-pane.sh
+@@ -101,6 +101,8 @@ sidebar_pane="$(tmux split-window "${split_window_args[@]}" "$sidebar_command")"
+ tmux set-option -g "$sidebar_pane_option" "$sidebar_pane"
+ mark_sidebar_pane "$sidebar_pane"
+ tmux set-option -p -t "$sidebar_pane" allow-set-title off 2>/dev/null || true
++# Keys typed with synchronize-panes on must not reach the sidebar.
++tmux set-option -p -t "$sidebar_pane" synchronize-panes off 2>/dev/null || true
+ tmux select-pane -t "$sidebar_pane" -T "$(sidebar_pane_title)"
+ if [ "$focus_sidebar" = "1" ]; then
+   tmux select-pane -t "$sidebar_pane"
+diff --git a/scripts/features/sidebar/reload-sidebar-panes.sh b/scripts/features/sidebar/reload-sidebar-panes.sh
+index 7015898..17a20a9 100755
+--- a/scripts/features/sidebar/reload-sidebar-panes.sh
++++ b/scripts/features/sidebar/reload-sidebar-panes.sh
+@@ -12,4 +12,5 @@ list_sidebar_panes \
+       [ -n "$pane_id" ] || continue
+       tmux respawn-pane -k -t "$pane_id" "$sidebar_command"
+       tmux set-option -p -t "$pane_id" allow-set-title off 2>/dev/null || true
++      tmux set-option -p -t "$pane_id" synchronize-panes off 2>/dev/null || true
+     done
+diff --git a/scripts/features/state/update-pane-state.sh b/scripts/features/state/update-pane-state.sh
+index fffa11a..a3cfdcf 100755
+--- a/scripts/features/state/update-pane-state.sh
++++ b/scripts/features/state/update-pane-state.sh
+@@ -7,6 +7,7 @@ SCRIPTS_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+ pane_id=""
+ app=""
+ status=""
++keep_unseen=0
+ message=""
+ updated_at=""
+ subagent_event=""
+@@ -57,6 +58,12 @@ while [ "$#" -gt 0 ]; do
+       subagent_event="${2:-}"
+       shift 2
+       ;;
++    --keep-unseen)
++      # Leave done / needs-input in place: an idle prompt only means the agent
++      # waited, and these clear when the pane is focused (seen).
++      keep_unseen=1
++      shift
++      ;;
+     *)
+       printf 'unknown arg: %s\n' "$1" >&2
+       exit 1
+@@ -89,6 +96,11 @@ fi
+ [[ "$updated_at" =~ ^[0-9]+$ ]] || { printf 'invalid updated_at: %s\n' "$updated_at" >&2; exit 1; }
+ 
+ subagent_count=0
++if [ -f "$state_file" ] && [ "$keep_unseen" = 1 ] && [ "$status" = idle ]; then
++  case "$(json_get_string "$state_file" "status")" in
++    done|needs-input) exit 0 ;;
++  esac
++fi
+ if [ -f "$state_file" ]; then
+   existing_subagent_count="$(json_get_number "$state_file" "subagent_count")"
+   if [ -n "$existing_subagent_count" ]; then
 diff --git a/scripts/ui/sidebar-ui.py b/scripts/ui/sidebar-ui.py
 index 9394b8c..21d3460 100644
 --- a/scripts/ui/sidebar-ui.py
@@ -910,6 +1022,108 @@ index 50d75cd..5d2c598 100644
      return pane_rows[0]["pane_id"]
  
  
+diff --git a/tests/hooks/keep_unseen_status_test.sh b/tests/hooks/keep_unseen_status_test.sh
+new file mode 100644
+index 0000000..d3ae4cc
+--- /dev/null
++++ b/tests/hooks/keep_unseen_status_test.sh
+@@ -0,0 +1,44 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++. "$(dirname "$0")/testlib.sh"
++
++# done and needs-input stay until the pane is focused: an idle prompt (the
++# agent waited a while) must not clear them, other idle events still do.
++export TMUX_PANE="%7"
++export TMUX_PANE_TREE_STATE_DIR="$TEST_TMP/keep-unseen-state"
++mkdir -p "$TMUX_PANE_TREE_STATE_DIR"
++fake_tmux_no_sidebar
++fake_tmux_register_pane "%7" "work" "@1" "editor" "bash"
++state="$TMUX_PANE_TREE_STATE_DIR/pane-%7.json"
++
++claude() { printf '%s' "$1" | bash scripts/features/hooks/hook-claude.sh; }
++codex() { printf '%s' "$1" | bash scripts/features/hooks/hook-codex.sh; }
++idle_prompt='{"hook_event_name":"Notification","notification_type":"idle_prompt"}'
++
++claude '{"hook_event_name":"Stop"}'
++assert_file_contains "$state" '"status":"done"'
++claude "$idle_prompt"
++assert_file_contains "$state" '"status":"done"'
++
++claude '{"hook_event_name":"Notification","message":"Need input"}'
++assert_file_contains "$state" '"status":"needs-input"'
++claude "$idle_prompt"
++assert_file_contains "$state" '"status":"needs-input"'
++
++# Other states still turn idle on an idle prompt.
++claude '{"hook_event_name":"UserPromptSubmit"}'
++assert_file_contains "$state" '"status":"running"'
++claude "$idle_prompt"
++assert_file_contains "$state" '"status":"idle"'
++
++# A new session clears a done.
++claude '{"hook_event_name":"Stop"}'
++claude '{"hook_event_name":"SessionStart"}'
++assert_file_contains "$state" '"status":"idle"'
++
++# Codex keeps done through its idle prompt as well.
++codex '{"type":"agent-turn-complete"}'
++assert_file_contains "$state" '"status":"done"'
++codex '{"notification_type":"idle_prompt"}'
++assert_file_contains "$state" '"status":"done"'
+diff --git a/tests/sidebar/ensure_sidebar_pane_test.sh b/tests/sidebar/ensure_sidebar_pane_test.sh
+index 3654a3b..cb01760 100755
+--- a/tests/sidebar/ensure_sidebar_pane_test.sh
++++ b/tests/sidebar/ensure_sidebar_pane_test.sh
+@@ -25,6 +25,7 @@ assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'split-window -t %1 -h -
+ unset TMUX_SIDEBAR_WIDTH
+ assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'select-pane -t %99 -T Sidebar'
+ assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'set-option -p -t %99 allow-set-title off'
++assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'set-option -p -t %99 synchronize-panes off'
+ assert_eq "$(fake_tmux_current_pane)" "%1"
+ 
+ fake_tmux_no_sidebar
+diff --git a/tests/sidebar/on_pane_focus_test.sh b/tests/sidebar/on_pane_focus_test.sh
+index b9b4f83..b7b9caa 100755
+--- a/tests/sidebar/on_pane_focus_test.sh
++++ b/tests/sidebar/on_pane_focus_test.sh
+@@ -58,7 +58,8 @@ EOF
+ 
+ bash scripts/features/sidebar/on-pane-focus.sh "%6" "@1"
+ 
+-assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%6.json" '"status":"done"'
++# Focusing the pane means the finished turn has been seen.
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%6.json" '"status":"idle"'
+ 
+ fake_tmux_no_sidebar
+ fake_tmux_register_pane "%90" "work" "@1" "editor" "Sidebar" "python3"
+diff --git a/tests/sidebar/reload_sidebar_panes_test.sh b/tests/sidebar/reload_sidebar_panes_test.sh
+index 7f76ff3..2419517 100755
+--- a/tests/sidebar/reload_sidebar_panes_test.sh
++++ b/tests/sidebar/reload_sidebar_panes_test.sh
+@@ -13,6 +13,7 @@ bash scripts/features/sidebar/reload-sidebar-panes.sh
+ assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'respawn-pane -k -t %90 python3'
+ assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'sidebar-ui.py'
+ assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'set-option -p -t %90 allow-set-title off'
++assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'set-option -p -t %90 synchronize-panes off'
+ assert_file_not_contains "$TEST_TMUX_DATA_DIR/commands.log" 'split-window -h -b -d -f -l 25'
+ 
+ fake_tmux_no_sidebar
+diff --git a/tests/state/clear_pane_state_test.sh b/tests/state/clear_pane_state_test.sh
+index 4f06e4c..57b5cf9 100755
+--- a/tests/state/clear_pane_state_test.sh
++++ b/tests/state/clear_pane_state_test.sh
+@@ -28,7 +28,8 @@ EOF
+ 
+ bash scripts/features/state/clear-pane-state.sh "%9"
+ 
+-assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%9.json" '"status":"done"'
++# A finished turn clears like a prompt once its pane has been seen.
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%9.json" '"status":"idle"'
+ 
+ cat > "$TMUX_SIDEBAR_STATE_DIR/pane-%10.json" <<'EOF'
+ {"pane_id":"%10","app":"codex","status":"running","updated_at":100}
 diff --git a/tests/ui/claude_footer_status_test.sh b/tests/ui/claude_footer_status_test.sh
 new file mode 100644
 index 0000000..64bcc7d
