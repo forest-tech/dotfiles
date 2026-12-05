@@ -2,19 +2,35 @@ tmux-pane-tree local patch: modern theme, status colors (see README.md).
 Base: https://github.com/sandudorogan/tmux-pane-tree commit ae50f23
 
 diff --git a/scripts/core/lib.sh b/scripts/core/lib.sh
-index 73fffdc..2dcea36 100755
+index 73fffdc..1731daf 100755
 --- a/scripts/core/lib.sh
 +++ b/scripts/core/lib.sh
-@@ -311,7 +311,8 @@ clear_terminal_pane_state() {
+@@ -311,10 +311,15 @@ clear_terminal_pane_state() {
    local status state_dir tmp_file
    status="$(json_get_string "$state_file" "status")"
    case "$status" in
 -    needs-input)
-+    # Focusing the pane means its prompt or finished turn has been seen.
++    # Focusing the pane means its prompt or finished turn has been seen. Keep
++    # the status and note when: the sidebar shows it for a while longer
++    # (@tmux_pane_tree_seen_delay), then drops it. The first focus counts;
++    # the agent's next state write starts over without seen_at.
 +    needs-input|done)
++      [ -z "$(json_get_number "$state_file" "seen_at")" ] || return 0
        state_dir="$(dirname "$state_file")"
        tmp_file="$(mktemp "$state_dir/.pane-state.XXXXXX")"
-       if sed 's/"status":"[^"]*"/"status":"idle"/' "$state_file" > "$tmp_file" \
+-      if sed 's/"status":"[^"]*"/"status":"idle"/' "$state_file" > "$tmp_file" \
++      if sed 's/}[[:space:]]*$/,"seen_at":'"$(date +%s)"'}/' "$state_file" > "$tmp_file" \
+         && mv "$tmp_file" "$state_file"
+       then
+         :
+@@ -322,7 +327,6 @@ clear_terminal_pane_state() {
+         rm -f "$tmp_file"
+         return 1
+       fi
+-      signal_sidebar_refresh
+       return 0
+       ;;
+     *)
 diff --git a/scripts/features/hooks/hook-claude.sh b/scripts/features/hooks/hook-claude.sh
 index e9f4e5c..b50467e 100755
 --- a/scripts/features/hooks/hook-claude.sh
@@ -293,10 +309,15 @@ index 9394b8c..6a6732a 100644
          elif action == "context_menu":
              selected_index = find_selected_row_index(rows, selected_pane_id)
 diff --git a/scripts/ui/sidebar_ui_lib/core.py b/scripts/ui/sidebar_ui_lib/core.py
-index dd01dfa..8d2b96d 100644
+index dd01dfa..4dae87b 100644
 --- a/scripts/ui/sidebar_ui_lib/core.py
 +++ b/scripts/ui/sidebar_ui_lib/core.py
-@@ -5,7 +5,9 @@ import os
+@@ -1,11 +1,14 @@
+ from __future__ import annotations
+ 
+ import curses
++import json
+ import os
  import re
  import shlex
  import subprocess
@@ -306,7 +327,7 @@ index dd01dfa..8d2b96d 100644
  
  
  def state_dir() -> Path:
-@@ -66,8 +68,62 @@ def option_aliases(suffix: str) -> tuple[str, ...]:
+@@ -66,8 +69,62 @@ def option_aliases(suffix: str) -> tuple[str, ...]:
      return (f"@tmux_pane_tree_{suffix}", f"@tmux_sidebar_{suffix}")
  
  
@@ -369,7 +390,7 @@ index dd01dfa..8d2b96d 100644
          try:
              return run_tmux("show-options", "-gv", name).strip(), True
          except subprocess.CalledProcessError:
-@@ -81,6 +137,8 @@ def tmux_option_value(suffix: str) -> str:
+@@ -81,6 +138,8 @@ def tmux_option_value(suffix: str) -> str:
  
  
  def set_tmux_option_value(suffix: str, value: str) -> None:
@@ -378,7 +399,7 @@ index dd01dfa..8d2b96d 100644
      subprocess.run(
          ["tmux", "set-option", "-g", f"@tmux_pane_tree_{suffix}", value],
          check=False,
-@@ -88,6 +146,9 @@ def set_tmux_option_value(suffix: str, value: str) -> None:
+@@ -88,6 +147,9 @@ def set_tmux_option_value(suffix: str, value: str) -> None:
  
  
  def tmux_option(option_name: str) -> str:
@@ -388,12 +409,81 @@ index dd01dfa..8d2b96d 100644
      try:
          return run_tmux("show-options", "-gv", option_name).strip()
      except subprocess.CalledProcessError:
+@@ -107,6 +169,68 @@ def persisted_sidebar_width() -> int | None:
+     return width if width > 0 else None
+ 
+ 
++DEFAULT_SEEN_DELAY_SECONDS = 30
++
++
++def configured_seen_delay() -> int:
++    """Seconds a seen Done / Waiting stays in the sidebar."""
++    raw = tmux_option_value("seen_delay")
++    try:
++        value = int(raw)
++    except (TypeError, ValueError):
++        return DEFAULT_SEEN_DELAY_SECONDS
++    return value if value >= 0 else DEFAULT_SEEN_DELAY_SECONDS
++
++
++def mark_done_seen_in_windows(
++    pane_states: dict[str, dict],
++    pane_windows: dict[str, str],
++    visible_windows: set[str],
++    now: float,
++    state_dir: Path,
++) -> None:
++    """A Done counts as seen once its window is on screen in a client.
++
++    The time goes to seen-<pane>.json, tied to the state's updated_at, so the
++    sidebar never rewrites the state file the agent hooks write. A new state
++    (next turn) has another updated_at, and the old mark no longer applies.
++    """
++    for pane_id, state in pane_states.items():
++        if state.get("status") != "done":
++            continue
++        path = state_dir / f"seen-{pane_id}.json"
++        try:
++            mark = json.loads(path.read_text())
++        except (OSError, ValueError):
++            mark = {}
++        if not isinstance(mark, dict) or mark.get("updated_at") != state.get("updated_at"):
++            if pane_windows.get(pane_id) not in visible_windows:
++                continue
++            mark = {"updated_at": state.get("updated_at"), "seen_at": int(now)}
++            tmp = path.with_name(f".{path.name}.{os.getpid()}")
++            try:
++                tmp.write_text(json.dumps(mark))
++                tmp.replace(path)
++            except OSError:
++                tmp.unlink(missing_ok=True)
++        seen_at = mark.get("seen_at")
++        if isinstance(seen_at, (int, float)):
++            earlier = state.get("seen_at")
++            state["seen_at"] = min(seen_at, earlier) if isinstance(earlier, (int, float)) else seen_at
++
++
++def expire_seen_states(pane_states: dict[str, dict], delay: int, now: float) -> None:
++    """Turn a Done / Waiting seen more than delay seconds ago into idle."""
++    for state in pane_states.values():
++        seen_at = state.get("seen_at")
++        if (
++            state.get("status") in ("done", "needs-input")
++            and isinstance(seen_at, (int, float))
++            and now - seen_at >= delay
++        ):
++            state["status"] = "idle"
++
++
+ def configured_scrolloff() -> int:
+     raw = tmux_option_value("scrolloff")
+     if raw:
 diff --git a/scripts/ui/sidebar_ui_lib/modern.py b/scripts/ui/sidebar_ui_lib/modern.py
 new file mode 100644
-index 0000000..ac2cabc
+index 0000000..88eadb9
 --- /dev/null
 +++ b/scripts/ui/sidebar_ui_lib/modern.py
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,536 @@
 +"""The "modern" sidebar theme: indentation and spacing instead of tree lines.
 +
 +Selected with ``set -g @tmux_pane_tree_theme modern``; ``classic`` (the default)
@@ -503,16 +593,27 @@ index 0000000..ac2cabc
 +    return set(_collapsed("collapsed_sessions"))
 +
 +
-+def collapsed_windows() -> set[str]:
++def windows_folded_by_default() -> bool:
++    """@tmux_pane_tree_fold_windows on: windows start folded, and
++    @tmux_pane_tree_expanded_windows lists the ones opened instead."""
++    return tmux_option_value("fold_windows").strip().lower() in ("on", "1", "yes", "true")
++
++
++def collapsed_windows(window_ids: set[str] | None = None) -> set[str]:
++    if windows_folded_by_default():
++        return set(window_ids or ()) - set(_collapsed("expanded_windows"))
 +    return set(_collapsed("collapsed_windows"))
 +
 +
 +def set_collapsed(row: dict, collapsed: bool) -> None:
-+    suffix, key = (
-+        ("collapsed_sessions", row["session"]) if row["kind"] == "session" else ("collapsed_windows", row["window"])
-+    )
++    if row["kind"] == "session":
++        suffix, key, listed = "collapsed_sessions", row["session"], collapsed
++    elif windows_folded_by_default():
++        suffix, key, listed = "expanded_windows", row["window"], not collapsed
++    else:
++        suffix, key, listed = "collapsed_windows", row["window"], collapsed
 +    items = [item for item in _collapsed(suffix) if item != key]
-+    if collapsed:
++    if listed:
 +        items.append(key)
 +    set_tmux_option_value(suffix, ",".join(items))
 +
@@ -1045,19 +1146,66 @@ index b4f25e7..6077567 100644
          return terminal_status
      if live_app == "codex":
 diff --git a/scripts/ui/sidebar_ui_lib/tree.py b/scripts/ui/sidebar_ui_lib/tree.py
-index 50d75cd..5d2c598 100644
+index 50d75cd..8cb0420 100644
 --- a/scripts/ui/sidebar_ui_lib/tree.py
 +++ b/scripts/ui/sidebar_ui_lib/tree.py
-@@ -5,6 +5,7 @@ import subprocess
+@@ -2,9 +2,11 @@ from __future__ import annotations
+ 
+ import json
+ import subprocess
++import time
  from collections import OrderedDict
  
- from .core import STATE_DIR, configured_sidebar_width, is_sidebar_pane, run_tmux, tmux_option, tmux_option_value
+-from .core import STATE_DIR, configured_sidebar_width, is_sidebar_pane, run_tmux, tmux_option, tmux_option_value
++from .core import STATE_DIR, configured_seen_delay, configured_sidebar_width, expire_seen_states, mark_done_seen_in_windows, is_sidebar_pane, run_tmux, tmux_option, tmux_option_value
 +from . import modern
  from .status import badge_for_status, effective_pane_status, live_agent_app, normalize_token, pane_display_label, pane_icon, window_display_name
  
  
-@@ -112,6 +113,13 @@ def load_tree() -> list[dict]:
+@@ -61,6 +63,15 @@ def pane_matches_filter(pane: dict, pane_state: dict, filter_tokens: list[str])
+     return any(token and any(token in candidate for candidate in candidates if candidate) for token in filter_tokens)
+ 
+ 
++def visible_windows() -> set[str]:
++    """Windows on screen in an attached client."""
++    try:
++        raw = run_tmux("list-clients", "-F", "#{window_id}")
++    except Exception:
++        return set()
++    return {line.strip() for line in raw.splitlines() if line.strip()}
++
++
+ def load_tree() -> list[dict]:
+     raw = run_tmux(
+         "list-panes",
+@@ -72,12 +83,14 @@ def load_tree() -> list[dict]:
+     sessions: OrderedDict[str, dict] = OrderedDict()
+     live_panes: set[str] = set()
+     active_panes: set[str] = set()
++    pane_windows: dict[str, str] = {}
+ 
+     for line in raw.splitlines():
+         if not line:
              continue
+         session_name, window_id, window_name, pane_id, pane_label, pane_title, pane_active = line.split("|", 6)
+         live_panes.add(pane_id)
++        pane_windows[pane_id] = window_id
+         if pane_active == "1":
+             active_panes.add(pane_id)
+         session = sessions.setdefault(session_name, {"name": session_name, "windows": OrderedDict()})
+@@ -110,8 +123,24 @@ def load_tree() -> list[dict]:
+             pane_states[pane_id] = json.loads(state_file.read_text())
+         except Exception:
+             continue
++    for seen_file in STATE_DIR.glob("seen-*.json"):
++        if seen_file.stem[len("seen-") :] not in pane_states:
++            try:
++                seen_file.unlink(missing_ok=True)
++            except OSError:
++                pass
++    now = time.time()
++    mark_done_seen_in_windows(pane_states, pane_windows, visible_windows(), now, STATE_DIR)
++    expire_seen_states(pane_states, configured_seen_delay(), now)
  
      filter_tokens = configured_filter_tokens()
 +    # tmux names a window after its active pane; with the sidebar focused that
@@ -1070,7 +1218,7 @@ index 50d75cd..5d2c598 100644
  
      filtered_sessions: OrderedDict[str, dict] = OrderedDict()
      for session_name, session in sessions.items():
-@@ -131,6 +139,9 @@ def load_tree() -> list[dict]:
+@@ -131,6 +160,9 @@ def load_tree() -> list[dict]:
  
      hide_panes = tmux_option_value("hide_panes").lower() in ("on", "1", "true", "yes")
  
@@ -1080,7 +1228,7 @@ index 50d75cd..5d2c598 100644
      rows: list[dict] = []
      session_items = ordered_sessions(sessions)
      for session_index, session in enumerate(session_items):
-@@ -143,12 +154,13 @@ def load_tree() -> list[dict]:
+@@ -143,12 +175,13 @@ def load_tree() -> list[dict]:
              window_last = window_index == len(windows) - 1
              window_prefix = session_prefix + ("   " if window_last else "│  ")
              display_name = window_display_name(window["name"], window["panes"], pane_states)
@@ -1097,7 +1245,7 @@ index 50d75cd..5d2c598 100644
              visible_panes = window["panes"]
              if hide_panes:
                  visible_panes = [
-@@ -181,12 +193,54 @@ def load_tree() -> list[dict]:
+@@ -181,12 +214,56 @@ def load_tree() -> list[dict]:
                          "session": pane["session"],
                          "window": pane["window"],
                          "active": pane["active"],
@@ -1143,7 +1291,9 @@ index 50d75cd..5d2c598 100644
 +        agents=agents,
 +        icons=icons,
 +        collapsed_session_names=modern.collapsed_sessions(),
-+        collapsed_window_ids=modern.collapsed_windows(),
++        collapsed_window_ids=modern.collapsed_windows(
++            {window_id for session in session_items for window_id in session["windows"]}
++        ),
 +        hide_panes=hide_panes,
 +        main_pane=main_pane,
 +    )
@@ -1152,7 +1302,7 @@ index 50d75cd..5d2c598 100644
  def truncate_line(line: str, width: int | None) -> str:
      if width is None:
          return line
-@@ -226,13 +280,21 @@ def reconcile_selected_pane(selected_pane_id: str, pane_rows: list[dict]) -> str
+@@ -226,13 +303,21 @@ def reconcile_selected_pane(selected_pane_id: str, pane_rows: list[dict]) -> str
          return selected_pane_id
      if selected_pane_id.startswith("%"):
          try:
@@ -1239,16 +1389,27 @@ index 3654a3b..cb01760 100755
  
  fake_tmux_no_sidebar
 diff --git a/tests/sidebar/on_pane_focus_test.sh b/tests/sidebar/on_pane_focus_test.sh
-index b9b4f83..b7b9caa 100755
+index b9b4f83..327e3d2 100755
 --- a/tests/sidebar/on_pane_focus_test.sh
 +++ b/tests/sidebar/on_pane_focus_test.sh
-@@ -58,7 +58,8 @@ EOF
+@@ -33,7 +33,9 @@ EOF
+ 
+ bash scripts/features/sidebar/on-pane-focus.sh "%1" "@1"
+ 
+-assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%1.json" '"status":"idle"'
++# Focusing keeps the prompt and notes when it was seen (the sidebar drops it later).
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%1.json" '"status":"needs-input"'
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%1.json" '"seen_at":'
+ assert_file_contains "$TEST_TMUX_DATA_DIR/commands.log" 'set-option -g @tmux_sidebar_main_pane %1'
+ 
+ fake_tmux_no_sidebar
+@@ -58,7 +60,9 @@ EOF
  
  bash scripts/features/sidebar/on-pane-focus.sh "%6" "@1"
  
--assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%6.json" '"status":"done"'
 +# Focusing the pane means the finished turn has been seen.
-+assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%6.json" '"status":"idle"'
+ assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%6.json" '"status":"done"'
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%6.json" '"seen_at":'
  
  fake_tmux_no_sidebar
  fake_tmux_register_pane "%90" "work" "@1" "editor" "Sidebar" "python3"
@@ -1265,16 +1426,35 @@ index 7f76ff3..2419517 100755
  
  fake_tmux_no_sidebar
 diff --git a/tests/state/clear_pane_state_test.sh b/tests/state/clear_pane_state_test.sh
-index 4f06e4c..57b5cf9 100755
+index 4f06e4c..fcb3fff 100755
 --- a/tests/state/clear_pane_state_test.sh
 +++ b/tests/state/clear_pane_state_test.sh
-@@ -28,7 +28,8 @@ EOF
+@@ -12,7 +12,17 @@ EOF
+ 
+ bash scripts/features/state/clear-pane-state.sh "%7"
+ 
+-assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%7.json" '"status":"idle"'
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%7.json" '"status":"needs-input"'
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%7.json" '"seen_at":'
++
++# The first focus counts: a later one keeps the time it was first seen.
++cat > "$TMUX_SIDEBAR_STATE_DIR/pane-%11.json" <<'EOF'
++{"pane_id":"%11","app":"claude","status":"done","updated_at":100,"seen_at":5}
++EOF
++
++bash scripts/features/state/clear-pane-state.sh "%11"
++
++assert_eq "$(cat "$TMUX_SIDEBAR_STATE_DIR/pane-%11.json")" '{"pane_id":"%11","app":"claude","status":"done","updated_at":100,"seen_at":5}'
+ 
+ cat > "$TMUX_SIDEBAR_STATE_DIR/pane-%8.json" <<'EOF'
+ {"pane_id":"%8","app":"claude","status":"running","updated_at":100}
+@@ -28,7 +38,9 @@ EOF
  
  bash scripts/features/state/clear-pane-state.sh "%9"
  
--assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%9.json" '"status":"done"'
-+# A finished turn clears like a prompt once its pane has been seen.
-+assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%9.json" '"status":"idle"'
++# A finished turn is marked seen like a prompt.
+ assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%9.json" '"status":"done"'
++assert_file_contains "$TMUX_SIDEBAR_STATE_DIR/pane-%9.json" '"seen_at":'
  
  cat > "$TMUX_SIDEBAR_STATE_DIR/pane-%10.json" <<'EOF'
  {"pane_id":"%10","app":"codex","status":"running","updated_at":100}
@@ -1349,10 +1529,10 @@ index 0000000..64bcc7d
 +PY
 diff --git a/tests/ui/modern_theme_test.sh b/tests/ui/modern_theme_test.sh
 new file mode 100644
-index 0000000..0b6e2bf
+index 0000000..f4555ef
 --- /dev/null
 +++ b/tests/ui/modern_theme_test.sh
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,211 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +
@@ -1528,12 +1708,48 @@ index 0000000..0b6e2bf
 +    assert mapped[status_index]["pane_id"] == "%2"
 +    assert mapped[status_index]["kind"] == "pane"
 +PY
++
++python3 - <<'PY'
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path("scripts/ui").resolve()))
++from sidebar_ui_lib import modern
++
++options: dict[str, str] = {}
++modern.tmux_option_value = lambda suffix: options.get(suffix, "")
++modern.set_tmux_option_value = lambda suffix, value: options.__setitem__(suffix, value)
++window = {"kind": "window", "session": "s", "window": "@2"}
++session = {"kind": "session", "session": "s", "window": "@1"}
++
++# Default: windows are open unless listed in collapsed_windows.
++options.update(collapsed_windows="@1")
++assert modern.collapsed_windows({"@1", "@2"}) == {"@1"}
++modern.set_collapsed(window, True)
++assert options["collapsed_windows"] == "@1,@2"
++
++# fold_windows on: every window starts folded; opened ones go to expanded_windows.
++options.clear()
++options["fold_windows"] = "on"
++assert modern.collapsed_windows({"@1", "@2"}) == {"@1", "@2"}
++modern.set_collapsed(window, False)
++assert options["expanded_windows"] == "@2"
++assert modern.collapsed_windows({"@1", "@2"}) == {"@1"}
++modern.set_collapsed(window, True)
++assert options["expanded_windows"] == ""
++assert "collapsed_windows" not in options
++# Sessions fold the same way in both modes.
++modern.set_collapsed(session, True)
++assert options["collapsed_sessions"] == "s"
++PY
 diff --git a/tests/ui/option_snapshot_test.sh b/tests/ui/option_snapshot_test.sh
 new file mode 100644
-index 0000000..455227c
+index 0000000..97813ea
 --- /dev/null
 +++ b/tests/ui/option_snapshot_test.sh
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,138 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +
@@ -1593,6 +1809,84 @@ index 0000000..455227c
 +calls.clear()
 +assert core.tmux_option_value("theme") == ""
 +assert calls == [("show-options", "-gv", "@tmux_pane_tree_theme"), ("show-options", "-gv", "@tmux_sidebar_theme")]
++PY
++
++python3 - <<'PY'
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path("scripts/ui").resolve()))
++from sidebar_ui_lib import core
++
++# A seen Done / Waiting stays for the delay, then shows as idle.
++states = {
++    "%1": {"status": "done", "seen_at": 100},
++    "%2": {"status": "needs-input", "seen_at": 100},
++    "%3": {"status": "done"},
++    "%4": {"status": "running", "seen_at": 0},
++    "%5": {"status": "done", "seen_at": 125},
++}
++core.expire_seen_states(states, 30, 130.0)
++assert [states[p]["status"] for p in ("%1", "%2", "%3", "%4", "%5")] == ["idle", "idle", "done", "running", "done"]
++
++core.tmux_option_value = lambda suffix: {"seen_delay": "90"}.get(suffix, "")
++assert core.configured_seen_delay() == 90
++core.tmux_option_value = lambda suffix: {"seen_delay": "soon"}.get(suffix, "")
++assert core.configured_seen_delay() == core.DEFAULT_SEEN_DELAY_SECONDS == 30
++PY
++
++python3 - <<'PY'
++from __future__ import annotations
++
++import json
++import sys
++import tempfile
++from pathlib import Path
++
++sys.path.insert(0, str(Path("scripts/ui").resolve()))
++from sidebar_ui_lib import core
++
++with tempfile.TemporaryDirectory() as tmp:
++    state_dir = Path(tmp)
++
++    def states():
++        return {
++            "%1": {"status": "done", "updated_at": 10},         # window @1 on screen
++            "%2": {"status": "done", "updated_at": 20},         # window @2 not shown
++            "%3": {"status": "needs-input", "updated_at": 30},  # Waiting: pane focus only
++        }
++
++    windows = {"%1": "@1", "%2": "@2", "%3": "@1"}
++
++    # A Done in a window on screen is marked seen; one elsewhere is not.
++    first = states()
++    core.mark_done_seen_in_windows(first, windows, {"@1"}, 100.0, state_dir)
++    assert first["%1"]["seen_at"] == 100 and "seen_at" not in first["%2"] and "seen_at" not in first["%3"]
++    assert json.loads((state_dir / "seen-%1.json").read_text()) == {"updated_at": 10, "seen_at": 100}
++
++    # The mark stays after you leave the window, and keeps the first time.
++    later = states()
++    core.mark_done_seen_in_windows(later, windows, set(), 200.0, state_dir)
++    assert later["%1"]["seen_at"] == 100
++    core.expire_seen_states(later, 30, 200.0)
++    assert [later[p]["status"] for p in ("%1", "%2", "%3")] == ["idle", "done", "needs-input"]
++
++    # The next turn's Done (new updated_at) waits to be seen again.
++    nxt = states()
++    nxt["%1"]["updated_at"] = 11
++    core.mark_done_seen_in_windows(nxt, windows, set(), 300.0, state_dir)
++    assert "seen_at" not in nxt["%1"]
++    core.mark_done_seen_in_windows(nxt, windows, {"@1"}, 310.0, state_dir)
++    assert nxt["%1"]["seen_at"] == 310
++
++    # A pane focus seen_at in the state wins when it is earlier.
++    focused = states()
++    focused["%1"]["updated_at"] = 11
++    focused["%1"]["seen_at"] = 305
++    core.mark_done_seen_in_windows(focused, windows, {"@1"}, 400.0, state_dir)
++    assert focused["%1"]["seen_at"] == 305
 +PY
 diff --git a/tests/ui/sidebar_ui_help_test.sh b/tests/ui/sidebar_ui_help_test.sh
 index eed2944..4ed2aa8 100644

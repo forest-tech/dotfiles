@@ -13,11 +13,16 @@ the plugin, and skips it when it is already applied.
     per status on the right (`◇1 ●2`).
   - A window with one pane (one agent pane with `hide_panes`) shows no pane row;
     its status goes under the window.
+  - `@tmux_pane_tree_fold_windows on`: windows start folded, so the sidebar
+    lists sessions and windows only, with each window's status counts. Open
+    one with `l`, `Space` or a click on `›`; opened windows are kept in
+    `@tmux_pane_tree_expanded_windows` (otherwise folded ones are kept in
+    `@tmux_pane_tree_collapsed_windows`).
   - The cursor's item, with its status line, gets a full-width background. `▎`
     on the left marks the pane you are on.
 - **status colors in the classic theme**: pane rows take the color of their status.
 - **status fixes** (both themes): a working Claude shows as running, and `Done`
-  / `Waiting` stay until the pane is focused (see Statuses).
+  / `Waiting` stay until seen, plus a while (see Statuses).
 - **sidebar out of synchronize-panes**: the sidebar pane sets
   `synchronize-panes off` for itself, so with `prefix + a` on, the keys you type
   (arrow keys for shell history, `j`, `k`) no longer move the sidebar too.
@@ -36,10 +41,20 @@ line. Claude keeps its ✳ title while it runs tools, so the patch also takes
 "esc to interrupt" in Claude's footer as running (the plugin itself drops a
 running state under a ✳ title as stale).
 
-`Done` and `Waiting` stay until you focus that pane (or the agent's next turn
-changes them). The plugin itself dropped them when the agent sent its idle
-prompt, about a minute after it stopped, and kept a Codex `Done` even after the
-pane was focused.
+`Done` and `Waiting` stay until you have seen them, then for 30 more seconds
+(`@tmux_pane_tree_seen_delay`, in seconds), or until the agent's next turn
+changes them.
+
+- `Done` counts as seen once its window is on screen in tmux: with several
+  agents split in one window, you see their `Done` without focusing each pane.
+  The sidebar notes the time in `seen-<pane>.json`, tied to that `Done`, and
+  never rewrites the state file the agent hooks write.
+- `Waiting` counts as seen when you focus that pane, since it needs an answer.
+  The focus hook notes the time as `seen_at` in the pane's state file.
+
+The plugin itself dropped both when the agent sent its idle prompt, about a
+minute after it stopped, cleared a `Waiting` the moment the pane was focused,
+and kept a Codex `Done` even after that.
 
 | Status | Shown as | Color role |
 |---|---|---|
