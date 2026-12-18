@@ -8,6 +8,8 @@ setopt interactivecomments
 # -----------------------------------------------------------------------------
 # uv is installed here in the running shell.
 export PATH="$HOME/.local/bin:$PATH"
+# TinyTeX（platex・pbibtex・dvipdfmx・latexmk）
+export PATH="$HOME/Library/TinyTeX/bin/universal-darwin:$PATH"
 
 # -----------------------------------------------------------------------------
 # History
