@@ -125,6 +125,10 @@ fi
 # prompt_pure_setup is loaded from Homebrew's site-functions.
 autoload -Uz promptinit
 promptinit
+# 既定の点線矢印 (⇣ ⇡) は JetBrainsMono Nerd Font に無く代替フォントで描かれて見づらいため、
+# フォントに含まれる普通の矢印にする
+PURE_GIT_DOWN_ARROW='↓'
+PURE_GIT_UP_ARROW='↑'
 prompt pure
 
 # -----------------------------------------------------------------------------
