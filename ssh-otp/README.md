@@ -117,6 +117,8 @@ ssh-otp miyabi-g -L 8888:localhost:8888   # ssh のオプションは接続先�
 ssh-otp miyabi-g 'qstat'                  # リモートコマンド
 ```
 
+`~/.ssh/config` で miyabi-g / miyabi-c に `ControlPersist 1d` を付けています。最初の接続で Touch ID の承認と OTP の入力を済ませると、その後 1 日は `ssh-otp miyabi-g` も `ssh miyabi-g` もマスター接続を使い、Touch ID も OTP も求められません。
+
 scp や rsync には直接対応していません。先にマスター接続を開いておくと、その接続を再利用できます（`~/.ssh/config` の `ControlMaster auto` を利用）:
 
 ```sh
