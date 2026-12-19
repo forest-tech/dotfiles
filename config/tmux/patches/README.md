@@ -152,7 +152,7 @@ changes and write the patch again.
 - Classic view, patch kept: `set -g @tmux_pane_tree_theme classic`, reload, and
   reopen the sidebar (`prefix + t` twice).
 - No patch: delete the `run '... tmux-pane-tree.patch ...'` line in
-  `.tmux.conf`, then undo the patch as in "Updating the plugin" above.
+  `tmux.conf`, then undo the patch as in "Updating the plugin" above.
 
 The sidebar reads the code and colors when it starts: after a change, close and
 reopen it.

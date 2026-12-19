@@ -1,25 +1,41 @@
 # dotfiles
 
+## ファイルの置き場所
+
+`ls` で見えるよう、リポジトリの中では先頭のドットを外しています。
+`install.sh` がホームの本来の場所からシンボリックリンクを張ります。
+（[thoughtbot/dotfiles](https://github.com/thoughtbot/dotfiles) などと同じ、ドットなしで置く形です）
+
+| リポジトリ | リンク元（ホーム） |
+|---|---|
+| `zshrc` | `~/.zshrc` |
+| `vimrc` | `~/.vimrc` |
+| `config/starship.toml` | `~/.config/starship.toml` |
+| `config/alacritty/alacritty.toml` | `~/.config/alacritty/alacritty.toml` |
+| `config/ghostty/config.ghostty` | `~/.config/ghostty/config.ghostty` |
+| `config/gwq/` | `~/.config/gwq` |
+| `config/nvim/` | `~/.config/nvim` |
+| `config/tmux/tmux.conf` | `~/.config/tmux/.tmux.conf` |
+| `config/wezterm/wezterm.lua` | `~/.config/wezterm/wezterm.lua` |
+| `config/zsh/` | `~/.config/zsh` |
+
+- alacritty・ghostty・tmux・wezterm はファイル単位でリンクします（`~/.config/alacritty/themes` など、手元にしかないファイルを残すため）。
+- `config/tmux/ssh.tmux.conf` は SSH 先用で、`install.sh` ではリンクしません。
+- `config/nvim/.neoconf.json` は neoconf がこの名前で読むため、ドット付きのままです。
+- 古い場所を指すリンク（このリポジトリ内を指すもの）は、`install.sh` がバックアップせずに張り替えます。
+
+## セットアップ
+
+```sh
+brew bundle        # Brewfile のツールを入れる
+./install.sh       # ホームにシンボリックリンクを張る
+```
+
 ## 使ってるツール
 
 - `fzf`
 - `ghq`
 - `gwq`
-
-## tmux の別設定
-
-既存の `.config/tmux/.tmux.conf` と `ssh.tmux.conf` はそのままです。
-[izumin5210/dotfiles](https://github.com/izumin5210/dotfiles) の設定を
-`.config/tmux/izumin5210/` に追加しています。
-
-リポジトリのルートから次のコマンドで起動できます。
-
-```sh
-./.config/tmux/izumin5210/start.sh
-```
-
-`link.sh` 実行済みの場合は `~/.config/tmux/izumin5210/start.sh` でも起動できます。
-詳細と依存ツールは [別設定の README](.config/tmux/izumin5210/README.md) を参照してください。
 
 ## ghq / fzf / gwq / tmux
 
@@ -33,7 +49,7 @@
 
 ### Zsh コマンド
 
-設定は `.config/zsh/functions/fzf.zsh` にあり、`.zshrc` から読み込みます。
+設定は `config/zsh/functions/fzf.zsh` にあり、`zshrc`（`~/.zshrc`）から読み込みます。
 
 | コマンド / キー | 機能 |
 |---|---|
@@ -57,7 +73,7 @@
 
 ### gwq の Shell Integration
 
-`.config/gwq/config.toml` で `cd.launch_shell = false` を設定しています。
+`config/gwq/config.toml` で `cd.launch_shell = false` を設定しています。
 `.zshrc` で `source <(gwq completion zsh)` を読み込むと補完に加えて `gwq()` ラッパー関数が定義され、
 `gwq cd`（`-g` でグローバル）で選んだ Worktree へ子シェルを起動せず現在のシェルで移動します。
 ラッパーは読み込み時の設定で生成されるため、設定を変更したら `exec zsh` してください。
@@ -80,7 +96,7 @@
 ### 設定の反映
 
 ```sh
-./link.sh          # .config/gwq と .config/zsh のリンクを追加
+./install.sh       # ホームにシンボリックリンクを張る（何度実行してもよい）
 exec zsh           # Zsh の設定を再読み込み
 ```
 
@@ -95,4 +111,4 @@ tmux では `Prefix + r` で設定を再読み込みし、初回は `Prefix + I`
 ## ssh-otp
 
 Miyabi など TOTP 認証の SSH 接続先に、Touch ID で承認して OTP を自動入力する `ssh-otp` コマンド。
-セットアップは [ssh-otp/README.md](ssh-otp/README.md) を参照（`link.sh` とは別に `ssh-otp/install.sh` で入れる）。
+セットアップは [ssh-otp/README.md](ssh-otp/README.md) を参照（`install.sh` とは別に `ssh-otp/install.sh` で入れる）。
