@@ -6,19 +6,19 @@ size = 16
 builtin_box_drawing = true
 
 [font.normal]
-family = "UDEV Gothic 35NF"
+family = "UDEV Gothic 35NF DottedZero"
 style = "Regular"
 
 [font.bold]
-family = "UDEV Gothic 35NF"
+family = "UDEV Gothic 35NF DottedZero"
 style = "Bold"
 
 [font.italic]
-family = "UDEV Gothic 35NF"
+family = "UDEV Gothic 35NF DottedZero"
 style = "Italic"
 
 [font.bold_italic]
-family = "UDEV Gothic 35NF"
+family = "UDEV Gothic 35NF DottedZero"
 style = "BoldItalic"
 
 [cursor]
