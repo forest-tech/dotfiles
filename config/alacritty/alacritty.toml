@@ -2,7 +2,7 @@
 import = ["~/.config/alacritty/themes/themes/iceberg.toml"]
 
 [font]
-size = 11.75
+size = 16
 builtin_box_drawing = true
 
 [font.normal]
@@ -22,14 +22,14 @@ family = "UDEV Gothic 35NF"
 style = "BoldItalic"
 
 [cursor]
-# thickness = 0.15
+thickness = 0.15
 
 [cursor.style]
 shape = "Beam"
 blinking = "Never"
 
 [window]
-opacity = 0.8
+opacity = 0.90
 decorations = "Buttonless"
 
 # 起動時に画面 (1470x956pt) の約 90% になる大きさ。セル 7x15.5pt から逆算
